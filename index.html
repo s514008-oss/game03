@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e8f5e8">
+  <title>森林射箭場</title>
+  <style>
+    :root { color-scheme: light; font-family: "Microsoft JhengHei UI", "Noto Sans TC", system-ui, sans-serif; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+      color: #24463b; background: radial-gradient(ellipse at 50% 0%, #f8fff0, #d9eddf 70%, #c8e0d1);
+    }
+    .game { width: min(100%, 1060px); }
+    .topbar { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin: 0 2px 12px; }
+    h1 { margin: 0; font-size: clamp(21px, 4vw, 30px); letter-spacing: .04em; }
+    .subtitle { color: #587766; font-size: 14px; margin-top: 3px; }
+    button { border: 0; border-radius: 12px; padding: 11px 16px; color: white; background: #397a56; font: inherit; font-weight: 700; cursor: pointer; box-shadow: 0 4px 12px #285b3b2b; }
+    button:hover { background: #2f6849; transform: translateY(-1px); }
+    button:active { transform: translateY(0); }
+    .stage { overflow: hidden; border: 5px solid #fff; border-radius: 20px; box-shadow: 0 18px 50px #31584226; background: #c9edff; }
+    canvas { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; touch-action: none; cursor: crosshair; }
+    .help { margin: 12px 4px 0; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; color: #4b6c59; font-size: 13px; }
+    kbd { padding: 2px 7px; border-radius: 5px; background: #ffffffb8; border: 1px solid #c6dbca; font: inherit; }
+    @media (max-width: 600px) { body { padding: 12px; align-items: start; } .topbar { align-items: flex-start; } .subtitle { font-size: 12px; } button { padding: 9px 11px; white-space: nowrap; } .stage { border-width: 3px; border-radius: 13px; } }
+  </style>
+</head>
+<body>
+  <main class="game">
+    <header class="topbar">
+      <div><h1>🏹 森林射箭場</h1><div class="subtitle">拉弓瞄準，射中靶心挑戰高分！</div></div>
+      <button id="restart" type="button">重新開始 <kbd>R</kbd></button>
+    </header>
+    <div class="stage"><canvas id="game" width="960" height="600" aria-label="森林射箭遊戲畫面"></canvas></div>
+    <div class="help"><span>按住並拖曳瞄準、蓄力，放開滑鼠／手指即可射箭</span><span>越靠近靶心，得分越高</span></div>
+  </main>
+  <script>
+  (() => {
+    'use strict';
+    const canvas = document.querySelector('#game');
+    const ctx = canvas.getContext('2d');
+    const W = 960, H = 600, ground = 500, archer = { x: 150, y: 385 };
+    const gravity = 0.22;
+    let score = 0, shots = 0, best = Number(localStorage.getItem('forestArcheryBest') || 0);
+    let aiming = false, pointer = null, arrow = null, aimAngle = -0.18, message = '', messageUntil = 0;
+    const target = { x: 790, y: 300 };
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+
+    function roundedRect(x, y, w, h, r, color) {
+      ctx.fillStyle = color; ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+    }
+    function background() {
+      const sky = ctx.createLinearGradient(0, 0, 0, H);
+      sky.addColorStop(0, '#c8ebff'); sky.addColorStop(.72, '#eef8d8'); sky.addColorStop(1, '#79b66b');
+      ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#ffe88a'; ctx.beginPath(); ctx.arc(735, 96, 49, 0, Math.PI * 2); ctx.fill();
+      hill('#a3d29c', [[0,350],[120,220],[250,350],[390,205],[570,350],[710,235],[900,350],[960,290],[960,500],[0,500]]);
+      hill('#75bb7c', [[0,410],[160,300],[310,410],[500,285],[690,410],[850,300],[960,375],[960,500],[0,500]]);
+      ctx.fillStyle = '#5b9a55'; ctx.fillRect(0, ground, W, H-ground);
+      ctx.fillStyle = '#8ac66d'; ctx.fillRect(0, ground, W, 8);
+      // Grass strokes, fixed seed-like pattern for a stable scene.
+      for (let i=0; i<95; i++) {
+        const x = (i * 137 + 23) % W, y = ground + 18 + ((i * 71) % 75);
+        ctx.strokeStyle = i % 2 ? '#75b565' : '#6eaa5d'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + (i % 3 - 1) * 4, y - 4 - (i % 7)); ctx.stroke();
+      }
+      tree(55, 355, 1); tree(895, 350, 1.15); tree(930, 385, .72);
+      ctx.strokeStyle = '#76502e'; ctx.lineWidth = 8; ctx.beginPath();
+      ctx.moveTo(target.x, target.y + 70); ctx.lineTo(target.x, ground); ctx.stroke();
+      ctx.lineWidth = 7; ctx.beginPath(); ctx.moveTo(target.x-44, ground-2); ctx.lineTo(target.x+44, ground-2); ctx.stroke();
+      drawTarget();
+    }
+    function hill(color, points) {
+      ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(...points[0]);
+      for (const p of points.slice(1)) ctx.lineTo(...p);
+      ctx.closePath(); ctx.fill();
+    }
+    function tree(x, y, s) {
+      ctx.fillStyle = '#795334'; ctx.fillRect(x-7*s, y, 14*s, ground-y);
+      for (const [dy, r, color] of [[0,34,'#39844f'],[-28,28,'#4c9958'],[-51,21,'#62aa62']]) {
+        ctx.fillStyle = color; ctx.beginPath(); ctx.arc(x, y+dy, r*s, 0, Math.PI*2); ctx.fill();
+      }
+    }
+    function drawTarget() {
+      const rings = [[51,'#f7f2df'],[40,'#df5149'],[29,'#f7f2df'],[18,'#df5149'],[8,'#f5cf4d']];
+      for (const [r, color] of rings) {
+        ctx.fillStyle = color; ctx.strokeStyle = '#654b37'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(target.x, target.y, r, 0, Math.PI*2); ctx.fill(); ctx.stroke();
+      }
+    }
+    function bowPosition() { return { x: archer.x + 27, y: archer.y - 10 }; }
+    function drawArcher() {
+      const x=archer.x, y=archer.y;
+      // Bow is behind the archer's hand.
+      const b=bowPosition();
+      ctx.strokeStyle='#754522'; ctx.lineWidth=4; ctx.beginPath(); ctx.arc(b.x+3,b.y,36,-1.18,1.18); ctx.stroke();
+      const top={x:b.x+3+Math.cos(-1.18)*36,y:b.y+Math.sin(-1.18)*36};
+      const bot={x:b.x+3+Math.cos(1.18)*36,y:b.y+Math.sin(1.18)*36};
+      ctx.strokeStyle='#e8d7ad'; ctx.lineWidth=1; ctx.beginPath(); ctx.moveTo(top.x,top.y); ctx.lineTo(b.x,b.y); ctx.lineTo(bot.x,bot.y); ctx.stroke();
+      ctx.fillStyle='#f2c69b'; ctx.strokeStyle='#694c37'; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(x,y-60,18,0,Math.PI*2); ctx.fill(); ctx.stroke();
+      ctx.strokeStyle='#4c382a'; ctx.lineWidth=7; ctx.beginPath(); ctx.arc(x,y-62,18,Math.PI,Math.PI*2); ctx.stroke();
+      ctx.strokeStyle='#315b48'; ctx.lineWidth=18; ctx.beginPath(); ctx.moveTo(x,y-43); ctx.lineTo(x-2,y+22); ctx.stroke();
+      ctx.strokeStyle='#394b41'; ctx.lineWidth=10; ctx.beginPath(); ctx.moveTo(x-2,y+15); ctx.lineTo(x-25,y+67); ctx.moveTo(x-2,y+15); ctx.lineTo(x+23,y+67); ctx.stroke();
+      ctx.strokeStyle='#f2c69b'; ctx.lineWidth=8; ctx.beginPath(); ctx.moveTo(x,y-30); ctx.lineTo(x+25,y-8); ctx.stroke();
+    }
+    function drawArrow(x,y,angle) {
+      const len=45, ex=x+Math.cos(angle)*len, ey=y+Math.sin(angle)*len;
+      ctx.strokeStyle='#553923'; ctx.lineWidth=3; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(ex,ey); ctx.stroke();
+      ctx.fillStyle='#df5149'; ctx.beginPath(); ctx.moveTo(ex,ey);
+      ctx.lineTo(ex-11*Math.cos(angle-.45),ey-11*Math.sin(angle-.45));
+      ctx.lineTo(ex-11*Math.cos(angle+.45),ey-11*Math.sin(angle+.45)); ctx.closePath(); ctx.fill();
+      for (const side of [-1,1]) {
+        ctx.strokeStyle='#f2d67e'; ctx.lineWidth=2; ctx.beginPath();
+        ctx.moveTo(x+Math.cos(angle)*8,y+Math.sin(angle)*8);
+        ctx.lineTo(x+Math.cos(angle)*8-9*Math.cos(angle)+side*6*Math.sin(angle),
+                   y+Math.sin(angle)*8-9*Math.sin(angle)-side*6*Math.cos(angle)); ctx.stroke();
+      }
+    }
+    function drawHud() {
+      roundedRect(20,18,320,91,15,'rgba(255,255,255,.82)');
+      ctx.fillStyle='#24463b'; ctx.font='bold 20px system-ui, sans-serif'; ctx.textAlign='left';
+      ctx.fillText('森林射箭場',38,48);
+      ctx.fillStyle='#365c4d'; ctx.font='bold 14px system-ui, sans-serif';
+      ctx.fillText(`得分  ${score}     箭數  ${shots}     最高  ${best}`,38,80);
+      ctx.fillStyle='rgba(255,255,255,.78)'; ctx.font='13px system-ui, sans-serif'; ctx.textAlign='center';
+      ctx.fillText('拖曳瞄準與蓄力　｜　放開射箭　｜　R 重新開始',565,35);
+      if (aiming && pointer) {
+        const b=bowPosition(), dx=pointer.x-b.x, dy=pointer.y-b.y;
+        const dist=Math.hypot(dx,dy), power=clamp(dist/260,0,1);
+        ctx.setLineDash([5,5]); ctx.strokeStyle='rgba(255,255,255,.9)'; ctx.lineWidth=2;
+        ctx.beginPath(); ctx.moveTo(b.x,b.y); ctx.lineTo(pointer.x,pointer.y); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle='#24463b'; ctx.font='bold 13px system-ui, sans-serif'; ctx.textAlign='center';
+        ctx.fillText(`力道 ${Math.round(power*100)}%`,b.x+18,b.y+57);
+        // Subtle projected flight path.
+        const speed=5+power*13, vx=Math.cos(aimAngle)*speed, vy=Math.sin(aimAngle)*speed;
+        ctx.fillStyle='rgba(255,255,255,.65)';
+        for(let t=5;t<42;t+=5){const px=b.x+vx*t, py=b.y+vy*t+gravity*t*t/2; if(px>W)break; ctx.beginPath();ctx.arc(px,py,2,0,Math.PI*2);ctx.fill();}
+      }
+      if (message && performance.now()<messageUntil) {
+        ctx.textAlign='center'; ctx.font='bold 25px system-ui, sans-serif';
+        ctx.lineWidth=5; ctx.strokeStyle='rgba(255,255,255,.85)'; ctx.strokeText(message,W/2,145);
+        ctx.fillStyle='#345542'; ctx.fillText(message,W/2,145);
+      }
+    }
+    function render() {
+      ctx.clearRect(0,0,W,H); background(); drawArcher();
+      const b=bowPosition();
+      if (arrow) drawArrow(arrow.x,arrow.y,Math.atan2(arrow.vy,arrow.vx));
+      else if (!aiming) drawArrow(b.x,b.y,aimAngle);
+      drawHud();
+      requestAnimationFrame(render);
+    }
+    function coords(event) {
+      const r=canvas.getBoundingClientRect();
+      return {x:(event.clientX-r.left)*W/r.width,y:(event.clientY-r.top)*H/r.height};
+    }
+    function updateAim(p) {
+      pointer=p; const b=bowPosition(), dx=p.x-b.x, dy=p.y-b.y;
+      if(Math.hypot(dx,dy)>8) aimAngle=clamp(Math.atan2(dy,dx),-1.35,.42);
+    }
+    canvas.addEventListener('pointerdown', event => {
+      if(arrow)return;
+      aiming=true; canvas.setPointerCapture(event.pointerId); updateAim(coords(event));
+    });
+    canvas.addEventListener('pointermove', event => { if(aiming) updateAim(coords(event)); });
+    canvas.addEventListener('pointerup', event => {
+      if(!aiming)return;
+      updateAim(coords(event)); aiming=false;
+      const b=bowPosition(), distance=Math.hypot(pointer.x-b.x,pointer.y-b.y);
+      if(distance<12)return;
+      const power=clamp(distance/260,0,1), speed=5+power*13;
+      arrow={x:b.x,y:b.y,vx:Math.cos(aimAngle)*speed,vy:Math.sin(aimAngle)*speed};
+      shots++;
+    });
+    canvas.addEventListener('pointercancel',()=>{aiming=false;});
+    function reset() { score=0; shots=0; arrow=null; aiming=false; message=''; }
+    document.querySelector('#restart').addEventListener('click',reset);
+    window.addEventListener('keydown',event=>{if(event.key.toLowerCase()==='r')reset();});
+    function physics() {
+      if(arrow){
+        arrow.x+=arrow.vx; arrow.y+=arrow.vy; arrow.vy+=gravity;
+        if(arrow.vx>0 && arrow.x>=target.x-48 && arrow.x<=target.x+48){
+          const d=Math.hypot(arrow.x-target.x,arrow.y-target.y);
+          if(d<=51){
+            const pts=d<=10?10:d<=20?8:d<=31?5:d<=42?3:1;
+            score+=pts; best=Math.max(best,score); localStorage.setItem('forestArcheryBest',String(best));
+            message=`命中！ +${pts} 分`; messageUntil=performance.now()+1100; arrow=null;
+          }
+        }
+        if(arrow && (arrow.x>W+40 || arrow.y>H+30 || arrow.y< -40)) arrow=null;
+      }
+      requestAnimationFrame(physics);
+    }
+    render(); physics();
+  })();
+  </script>
+</body>
+</html>
